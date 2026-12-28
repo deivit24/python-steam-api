@@ -1,12 +1,13 @@
 import json
-import typing
-
-from bs4 import BeautifulSoup
-from requests import Response, request
+from concurrent.futures import ThreadPoolExecutor
+from typing import Optional
+from urllib.parse import urlencode
 
 from .client import Client
-from .constants import API_APP_DETAILS_URL, API_APP_SEARCH_URL
-from .utils import buildUrlWithParamsForSearch
+from .constants import API_APP_DETAILS_URL, API_APP_SEARCH_URL, MAX_DISCOUNT_WORKERS
+from .exceptions import SteamAPIError
+from .parsers import parse_discount, parse_search_results
+from .utils import clean_params
 
 
 class Apps:
@@ -15,10 +16,8 @@ class Apps:
     def __init__(self, client: Client):
         """Constructor for Steam Apps class"""
         self.__client = client
-        self.__search_url = API_APP_SEARCH_URL
-        self.__app_details_url = API_APP_DETAILS_URL
 
-    def get_app_details(self, app_id: int, country="US", filters: typing.Optional[str] = "basic") -> dict:
+    def get_app_details(self, app_id: int, country="US", filters: Optional[str] = "basic") -> dict:
         """Obtains an apps details
 
         Args:
@@ -58,13 +57,11 @@ class Apps:
                     recommendations,
                     achievements,
         """
-        response = request(
-            "get",
-            self.__app_details_url,
+        response = self.__client.get(
+            API_APP_DETAILS_URL,
             params={"appids": app_id, "cc": country, "filters": filters},
         )
-        json_loaded_response = json.loads(response.text)
-        return json_loaded_response
+        return json.loads(response.text)
 
     def get_user_stats(self, steam_id: int, app_id: int) -> dict:
         """Obtains a user's stats for a specific app, includes only completed achievements
@@ -74,12 +71,11 @@ class Apps:
             steam_id (int): Steam 64 ID
             app_id (int): App ID
         """
-        response = self.__client.request(
+        return self.__client.request(
             "get",
             "/ISteamUserStats/GetUserStatsForGame/v2/",
             params={"steamid": steam_id, "appid": app_id},
         )
-        return response
 
     def get_user_achievements(self, steam_id: int, app_id: int, language: str = "en") -> dict:
         """Obtains information of the user's achievements in the app
@@ -87,14 +83,13 @@ class Apps:
         Args:
             steam_id (int): Steam 64 ID
             app_id (int): App ID
-            language: (str) Abbriviated language
+            language: (str) Abbreviated language
         """
-        response = self.__client.request(
+        return self.__client.request(
             "get",
             "/ISteamUserStats/GetPlayerAchievements/v1/",
             params={"steamid": steam_id, "appid": app_id, "l": language},
         )
-        return response
 
     def file_service_get_details(
         self,
@@ -108,11 +103,11 @@ class Apps:
         short_description: bool = True,
         includeforsaledata: bool = True,
         includemetadata: bool = True,
-        language: typing.Optional[int] = None,
+        language: Optional[int] = None,
         return_playtime_stats: int = 30,
-        appid: typing.Optional[int] = None,
+        appid: Optional[int] = None,
         strip_description_bbcode: bool = True,
-        desired_revision: typing.Optional[int] = None,
+        desired_revision: Optional[int] = None,
         includereactions: bool = False,
         admin_query: bool = True,
     ) -> dict:
@@ -160,88 +155,44 @@ class Apps:
         for index, file_id in enumerate(publishedfileids):
             params[f"publishedfileids[{index}]"] = file_id
 
-        # Remove keys with None values
-        params = {k: v for k, v in params.items() if v is not None}
+        return self.__client.request("get", "/IPublishedFileService/GetDetails/v1/", params=params)
 
-        response = self.__client.request("get", "/IPublishedFileService/GetDetails/v1/", params=params)
-
-        return response
-
-    # Is term meant to be any or a string, I'm not familiar enough with steam search so I'll leave it as is
     def search_games(self, term: str, country: str = "US", fetch_discounts: bool = False) -> dict:
         """Searches for games using the information given
+
         Args:
             term (str): Search term
             country (str): ISO Country Code
-            fetch_discounts (bool): If true, return discounts.
+            fetch_discounts (bool): If true, add ``has_discount`` and ``discount`` to each result.
+                This loads the store page of every result.
         """
-        url = self.search_url(term, country)
-        result = request("get", url)
-        html = self.__validator(result)
-
-        # Decode the HTML content for Unicode escape sequences
-        decoded_html = html.encode("utf-8").decode("unicode_escape")
-
-        # Parse the decoded HTML with BeautifulSoup
-        soup = BeautifulSoup(decoded_html, features="html.parser")
-        links = soup.find_all("a")
-        apps = []
-        for link in links:
-            if link.has_attr("data-ds-appid"):
-                app = {}
-                string_id = link["data-ds-appid"]
-                href = link["href"].replace("\\", "").replace('"', "")
-                app["id"] = [int(i) for i in string_id.replace("\\", "").replace('"', "").split(",")]
-                app["link"] = href
-                if fetch_discounts:
-                    result = request("get", href)
-                    html = self.__validator(result)
-                    test = html.encode("utf-8").decode("unicode_escape")
-                    test_soup = BeautifulSoup(test, features="html.parser")
-                    app["has_discount"] = False
-                    app["discount"] = None
-                    first_text = test_soup.find(class_="game_purchase_discount_countdown")
-
-                    if first_text is not None:
-                        app["has_discount"] = True
-                        app["discount"] = first_text.text
-
-                # Extracting the div elements and their content
-                divs = link.find_all("div")
-                for div in divs:
-                    class_name = div.get("class")[0].strip('\\"')
-                    if class_name == "match_name":
-                        app["name"] = div.text
-                    elif class_name == "match_price":
-                        app["price"] = div.text
-                    elif class_name == "match_img":
-                        img_tag = div.find("img")
-                        if img_tag and img_tag.has_attr("src"):
-                            app["img"] = img_tag["src"].replace("\\", "").replace('"', "")
-
-                apps.append(app)
-
+        apps = parse_search_results(self.__get_store_page(self.search_url(term, country)))
+        if fetch_discounts:
+            self.__add_discounts(apps)
         return {"apps": apps}
 
-    # This should be a private method imo, I don't know how you would like to name them so I'll leave it as is
-    # (Maybe change it to all caps since __search_url and __app_details_url are constants?)
-    def search_url(self, search, country="US"):
-        params = {"f": "games", "cc": country, "realm": 1, "l": "english"}
-        result = buildUrlWithParamsForSearch((self.__search_url), search, params=params)
-        print(result)
-        return result
+    def search_url(self, search: str, country: str = "US") -> str:
+        """Builds the store search URL for a term
 
-    def __validator(self, result: Response) -> typing.Union[str, dict]:
-        try:
-            body = json.dumps(result.text)
-        except Exception:
-            body = {}
+        Args:
+            search (str): Search term
+            country (str): ISO Country Code
+        """
+        params = {"term": search, "f": "games", "cc": country, "realm": 1, "l": "english"}
+        return f"{API_APP_SEARCH_URL}?{urlencode(clean_params(params))}"
 
-        if isinstance(body, dict) and body.get("code", None) is not None:
-            raise Exception(body.get("description"))
-        elif result.status_code >= 400:
-            raise Exception(" ".join([str(result.status_code), result.reason]))
-        elif len(result.text) == 0:
-            return "OK"
-        else:
-            return body
+    def __add_discounts(self, apps: list[dict]) -> None:
+        if not apps:
+            return
+        with ThreadPoolExecutor(max_workers=min(len(apps), MAX_DISCOUNT_WORKERS)) as executor:
+            pages = executor.map(self.__get_store_page, [app["link"] for app in apps])
+            for app, page in zip(apps, pages):
+                discount = parse_discount(page)
+                app["has_discount"] = discount is not None
+                app["discount"] = discount
+
+    def __get_store_page(self, url: str) -> str:
+        response = self.__client.get(url)
+        if response.status_code >= 400:
+            raise SteamAPIError(f"{response.status_code} {response.reason}", response.status_code)
+        return response.text

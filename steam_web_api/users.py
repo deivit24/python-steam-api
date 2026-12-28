@@ -1,10 +1,8 @@
 import json
-from typing import Union
-
-from requests import request
+from typing import Any, Union
 
 from .client import Client
-from .constants import API_APP_WISHLIST
+from .constants import API_APP_WISHLIST, MAX_IDS_PER_SUMMARY_REQUEST
 
 
 class Users:
@@ -13,17 +11,21 @@ class Users:
     def __init__(self, client: Client):
         """Constructor for Steam Users class"""
         self.__client = client
-        self.__wishlist_url = API_APP_WISHLIST
 
-    def search_user(self, search: str) -> dict:
+    def __get(self, path: str, **params: Any) -> Any:
+        """Calls a Web API endpoint and returns the whole body"""
+        return self.__client.request("get", path, params=params)
+
+    def search_user(self, search: str) -> Union[dict, str]:
         """Searches for exact match
 
         Args:
             search (str): steam user. For example 'the12thchairman'
+
+        Returns:
+            The same shape as ``get_user_details``, or Steam's message (str) if nothing matches.
         """
-        search_response = self.__client.request(
-            "get", "/ISteamUser/ResolveVanityURL/v1/", params={"vanityurl": search}
-        )["response"]
+        search_response = self.__get("/ISteamUser/ResolveVanityURL/v1/", vanityurl=search)["response"]
 
         if search_response["success"] != 1:
             return search_response["message"]
@@ -40,27 +42,18 @@ class Users:
 
         """
         if single:
-            user_response = self.__client.request(
-                "get",
-                "/ISteamUser/GetPlayerSummaries/v2/",
-                params={"steamids": steam_id},
-            )["response"]
-            if "players" in user_response and user_response["players"]:
-                return {"player": user_response["players"][0]}
-            else:
-                return {"player": None}
-        else:
-            user_response = {"players": []}
-            steam_ids = steam_id.split(",")
-            for i in range(0, len(steam_ids), 100):
-                batch_ids = steam_ids[i : i + 100]
-                batch_response = self.__client.request(
-                    "get",
-                    "/ISteamUser/GetPlayerSummaries/v2/",
-                    params={"steamids": ",".join(batch_ids)},
-                )["response"]
-                user_response["players"].extend(batch_response["players"])
-            return user_response
+            players = self.__get_player_summaries(steam_id).get("players")
+            return {"player": players[0] if players else None}
+
+        steam_ids = steam_id.split(",")
+        players = []
+        for i in range(0, len(steam_ids), MAX_IDS_PER_SUMMARY_REQUEST):
+            batch = steam_ids[i : i + MAX_IDS_PER_SUMMARY_REQUEST]
+            players.extend(self.__get_player_summaries(",".join(batch))["players"])
+        return {"players": players}
+
+    def __get_player_summaries(self, steam_ids: str) -> dict:
+        return self.__get("/ISteamUser/GetPlayerSummaries/v2/", steamids=steam_ids)["response"]
 
     def get_user_friends_list(self, steam_id: str, enriched=True) -> dict:
         """Gets friend list of a user
@@ -69,14 +62,10 @@ class Users:
             steam_id (str): Steam 64 ID
             enriched (bool, optional): Enriches the response with user details. Defaults to True.
         """
-        friends_list_response = self.__client.request(
-            "get", "/ISteamUser/GetFriendList/v1/", params={"steamid": steam_id}
-        )["friendslist"]
+        friends_list = self.__get("/ISteamUser/GetFriendList/v1/", steamid=steam_id)["friendslist"]
         if enriched:
-            transform_friends = self._transform_friends(friends_list_response)
-            return {"friends": transform_friends}
-        else:
-            return friends_list_response
+            return {"friends": self._transform_friends(friends_list)}
+        return friends_list
 
     def get_user_recently_played_games(self, steam_id: str) -> dict:
         """Gets recently played games
@@ -84,12 +73,7 @@ class Users:
         Args:
             steam_id (str): Steam 64 ID
         """
-        response = self.__client.request(
-            "get",
-            "/IPlayerService/GetRecentlyPlayedGames/v1/",
-            params={"steamid": steam_id},
-        )["response"]
-        return response
+        return self.__get("/IPlayerService/GetRecentlyPlayedGames/v1/", steamid=steam_id)["response"]
 
     def get_owned_games(self, steam_id: str, include_appinfo=True, includ_free_games=True) -> dict:
         """Gets all owned games of a user by steam id
@@ -99,17 +83,12 @@ class Users:
             include_appinfo (bool, optional): Includes app/game info. Defaults to True.
             includ_free_games (bool, optional): Includes free games. Defaults to True.
         """
-        params = {
-            "steamid": steam_id,
-            "include_appinfo": include_appinfo,
-            "include_played_free_games": includ_free_games,
-        }
-        response = self.__client.request(
-            "get",
+        return self.__get(
             "/IPlayerService/GetOwnedGames/v1/",
-            params=params,
+            steamid=steam_id,
+            include_appinfo=include_appinfo,
+            include_played_free_games=includ_free_games,
         )["response"]
-        return response
 
     def get_user_steam_level(self, steam_id: str) -> dict:
         """Gets user steam level
@@ -117,12 +96,7 @@ class Users:
         Args:
             steam_id (str): Steam 64 ID
         """
-        response = self.__client.request(
-            "get",
-            "/IPlayerService/GetSteamLevel/v1/",
-            params={"steamid": steam_id},
-        )["response"]
-        return response
+        return self.__get("/IPlayerService/GetSteamLevel/v1/", steamid=steam_id)["response"]
 
     def get_user_badges(self, steam_id: str) -> dict:
         """Gets user steam badges
@@ -130,12 +104,7 @@ class Users:
         Args:
             steam_id (str): Steam 64 ID
         """
-        response = self.__client.request(
-            "get",
-            "/IPlayerService/GetBadges/v1/",
-            params={"steamid": steam_id},
-        )["response"]
-        return response
+        return self.__get("/IPlayerService/GetBadges/v1/", steamid=steam_id)["response"]
 
     def get_community_badge_progress(self, steam_id: str, badge_id: int) -> dict:
         """Gets user community badge progress
@@ -144,12 +113,8 @@ class Users:
             steam_id (str): Steam 64 ID
             badge_id (int): Badge ID
         """
-        response = self.__client.request(
-            "get",
-            "/IPlayerService/GetCommunityBadgeProgress/v1",
-            params={"steamid": steam_id, "badgeid": badge_id},
-        )["response"]
-        return response
+        path = "/IPlayerService/GetCommunityBadgeProgress/v1"
+        return self.__get(path, steamid=steam_id, badgeid=badge_id)["response"]
 
     def get_account_public_info(self, steam_id: str) -> dict:
         """Gets account public info
@@ -157,12 +122,7 @@ class Users:
         Args:
             steam_id (str): Steam 64 ID
         """
-        response = self.__client.request(
-            "get",
-            "/IGameServersService/GetAccountPublicInfo/v1",
-            params={"steamid": steam_id},
-        )
-        return response
+        return self.__get("/IGameServersService/GetAccountPublicInfo/v1", steamid=steam_id)
 
     def get_player_bans(self, steam_id: str) -> dict:
         """Gets account bans info
@@ -170,21 +130,16 @@ class Users:
         Args:
             steam_id (str): Steam 64 ID
         """
-        response = self.__client.request(
-            "get",
-            "/ISteamUser/GetPlayerBans/v1",
-            params={"steamids": steam_id},
-        )
-        return response
+        return self.__get("/ISteamUser/GetPlayerBans/v1", steamids=steam_id)
 
-    def _transform_friends(self, friends_list: dict) -> dict:
-        friend_steam_ids = [friend["steamid"] for friend in friends_list["friends"]]
-        friends = self.get_user_details(",".join(friend_steam_ids), False)["players"]
-        for f in friends:
-            found = next(item for item in friends_list["friends"] if item["steamid"] == f["steamid"])
-            f["relationship"] = found["relationship"]
-            f["friend_since"] = found["friend_since"]
-
+    def _transform_friends(self, friends_list: dict) -> list[dict]:
+        """Merges each friend's relationship info into their player summary"""
+        relationships = {friend["steamid"]: friend for friend in friends_list["friends"]}
+        friends = self.get_user_details(",".join(relationships), single=False)["players"]
+        for friend in friends:
+            relationship = relationships[friend["steamid"]]
+            friend["relationship"] = relationship["relationship"]
+            friend["friend_since"] = relationship["friend_since"]
         return friends
 
     def get_steamid(self, vanity: str) -> dict:
@@ -193,54 +148,48 @@ class Users:
         Args:
             vanity (str): Vanity URL
         """
-        response = self.__client.request(
-            "get",
-            "/ISteamUser/ResolveVanityURL/v1",
-            params={"vanityurl": vanity},
-        )["response"]
-        return response
+        return self.__get("/ISteamUser/ResolveVanityURL/v1", vanityurl=vanity)["response"]
 
-    def get_profile_wishlist(self, steam_id: str) -> Union[dict, list]:
-        wishlist_profile_url = f"{self.__wishlist_url}"
-        response = request(
-            "get",
-            wishlist_profile_url,
-            params={"steamid": steam_id},
-        )
-        json_loaded_response = json.loads(response.text)
-        does_no_exists = json_loaded_response.get("success", None)
-        # This api is weird. If its successful, it returns a dict with the values
-        # if its not successful it returns a dict with key called success with the value of 2.
-        # This means the user does not have a wishwish. This is a, what I have doing if i
-        # just returning an empty list
-        if does_no_exists:
+    def get_profile_wishlist(self, steam_id: str) -> list:
+        """Gets a user's wishlist. Does not need an API key.
+
+        Args:
+            steam_id (str): Steam 64 ID
+
+        Returns:
+            The wishlist items, or an empty list if there are none to show.
+        """
+        response = self.__client.get(API_APP_WISHLIST, params={"steamid": steam_id})
+        body = json.loads(response.text)
+        # A failed lookup is reported as {"success": 2} instead of an error status.
+        if body.get("success"):
             return []
-        return json_loaded_response["response"]["items"]
+        return body["response"].get("items", [])
 
     def get_shared_games(self, steam_id: str, token: str, include_owned: bool = False) -> dict:
         """Gets shared games from family library. This is an undocumented API endpoint.
 
         Args:
             steam_id (str): Steam 64 ID
-            token (str): Steam access token (can be fetched from https://store.steampowered.com/pointssummary/ajaxgetasyncconfig)
+            token (str): Steam access token, which can be fetched from
+                https://store.steampowered.com/pointssummary/ajaxgetasyncconfig
         """
-        # The parameter include_own needs to be set to get all shared games. Apart from its name, it does not mean to get games the user owns.
-        response = self.__client.request(
-            "get",
+        # include_own must be 1 to get all shared games. Despite its name, it does not mean games the user owns.
+        response = self.__get(
             "/IFamilyGroupsService/GetSharedLibraryApps/v1",
-            params={
-                "steamids": steam_id,
-                "access_token": token,
-                "family_groupid": 0,
-                "include_own": 1,
-                "include_non_games": 0,
-                "include_excluded": 0,
-                "include_free": 0,
-            },
+            steamids=steam_id,
+            access_token=token,
+            family_groupid=0,
+            include_own=1,
+            include_non_games=0,
+            include_excluded=0,
+            include_free=0,
         )["response"]
-        if not include_owned:
-            response["apps"] = [game for game in response["apps"] if steam_id not in game["owner_steamids"]]
-        # Filter out family-excluded games like MMO/MP games and delisted games.
-        # These games are usually not excluded by the include_excluded or include_free parameters (but still unavailable to share)
-        response["apps"] = [game for game in response["apps"] if game["exclude_reason"] == 0]
+        # Family-excluded games (MMO/MP games, delisted games) usually slip past include_excluded and
+        # include_free but still cannot be shared, so filter on exclude_reason.
+        response["apps"] = [
+            game
+            for game in response["apps"]
+            if game["exclude_reason"] == 0 and (include_owned or steam_id not in game["owner_steamids"])
+        ]
         return response
