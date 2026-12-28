@@ -18,7 +18,7 @@ classifiers = [
 dependencies = ['beautifulsoup4', 'requests']
 description = 'Python Client wrapper for Steam API.'
 keywords = ['api', 'python', 'steam community', 'steam', 'steamapi']
-license = {file = 'LICENSE'}
+license = {file = 'LICENCE'}
 maintainers = [
   {email = 'mathieu.scheltienne@fcbg.ch', name = 'Mathieu Scheltienne'},
 ]
@@ -28,7 +28,7 @@ requires-python = '>=3.9'
 version = '2.2.1'
 
 [project.optional-dependencies]
-all = ['python-steam-api[build]', 'python-steam-api[style]']
+all = ['python-steam-api[build]', 'python-steam-api[style]', 'python-steam-api[test]']
 build = ['build', 'twine']
 full = ['python-steam-api[all]']
 style = [
@@ -38,6 +38,7 @@ style = [
   'toml-sort',
   'yamllint',
 ]
+test = ['pytest']
 
 [project.urls]
 source = 'https://github.com/deivit24/python-steam-api'

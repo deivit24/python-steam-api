@@ -16,6 +16,21 @@ To create an environment variable in Python, you can utilize the os module. Use 
 
 # Basic Usage
 
+### Timeouts, connections and errors
+
+Each request gives up after 30 seconds by default; pass `timeout` to change it. Connections are reused between calls, and `Steam` can be used as a context manager to close them. Error responses raise `SteamAPIError`.
+
+```python
+import os
+from steam_web_api import Steam, SteamAPIError
+
+with Steam(os.environ.get("STEAM_API_KEY"), timeout=10) as steam:
+    try:
+        steam.users.get_user_badges("<steam_id>")
+    except SteamAPIError as error:
+        print(error.status_code, error)
+```
+
 ### Searching for a user
 
 ```python
@@ -373,9 +388,9 @@ Response
 
 #### Optional fetch_discounts argument
 
-If you pass `fetch_discounts=True`, the response will include two additional keys: `has_discount` and `discounts`.
+If you pass `fetch_discounts=True`, the response will include two additional keys: `has_discount` and `discount`.
 
-Under the hood, this uses BeautifulSoup and takes slightly longer to return. For each search result, it makes an additional request to another URL, looks for a specific class in the HTML, and applies the discount information accordingly.
+Under the hood, this uses BeautifulSoup and takes slightly longer to return. For each search result, it makes an additional request to another URL (up to 8 at a time), looks for a specific class in the HTML, and applies the discount information accordingly.
 
 Example:
 
